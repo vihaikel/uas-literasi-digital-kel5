@@ -195,7 +195,7 @@ Notebook 02 diakhiri dengan pengecekan otomatis (`assert`): prediksi dari file J
 |---|---|---|
 | Sejuk | Suhu dalam rentang nyaman optimal 22,8–25,8 °C (SNI 03-6572-2001), kelembapan 40–60%, CO2 < 1000 ppm | Nyaman |
 | Hangat-lembap | Suhu di atas 27,1 °C (batas atas "hangat nyaman" SNI 03-6572-2001), kelembapan > 60% | Kurang nyaman |
-| CO2 tinggi | CO2 > 1000 ppm (Permenkes No. 1077/2011) | Tidak nyaman |
+| CO2 tinggi | CO2 > 1000 ppm (Permenkes No. 2/2023) | Tidak nyaman |
 
 ---
 
