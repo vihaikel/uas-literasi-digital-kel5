@@ -1,0 +1,12 @@
+﻿Room Name (Floor Level),Height (m),Width x Length (m2),Room Volume (m3),Ventilation Type
+,,,,"Chiller/FCU, Heat Recovery Unit,"
+Lecture Hall A (Ground),3.5,9.35 x 11.10,363,"Total Air Flow: 2100 m3/h,"
+,,,,"100% Fresh Air, ≈6 ACH"
+,,,,
+,,,,"VRV, Heat Recovery Unit,"
+Lecture Hall B (Ground),3.5,7.35 x 11,283,"Total Air Flow: 1700 m3/h,"
+,,,,"100% Fresh Air, ≈6ACH"
+,,,,
+,,,,"VRV, Heat Recovery Unit,"
+Lecture Hall C (Ground),4.4,14.10 x 24.5,1520,"Total Air Flow: 9000 m3/h,"
+,,,,"100% Fresh Air, ≈6ACH"
