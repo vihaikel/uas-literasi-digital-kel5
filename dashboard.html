@@ -60,6 +60,7 @@
           <thead>
             <tr>
               <th>Waktu</th>
+              <th>Ruang</th>
               <th>Suhu</th>
               <th>RH</th>
               <th>CO2</th>
@@ -72,7 +73,7 @@
           </thead>
           <tbody id="rows">
             <tr>
-              <td colspan="9" class="muted">Belum ada data.</td>
+              <td colspan="10" class="muted">Belum ada data.</td>
             </tr>
           </tbody>
         </table>
@@ -150,13 +151,13 @@
       chart.update();
 
       $("rows").innerHTML = log.slice(-12).reverse().map(r =>
-        `<tr><td>${r.waktu}</td><td>${Number(r.suhu).toFixed(1)}</td><td>${Number(r.kelembapan).toFixed(0)}</td><td>${Math.round(r.co2_ppm)}</td>` +
+        `<tr><td>${r.waktu}</td><td>${r.ruang}</td><td>${Number(r.suhu).toFixed(1)}</td><td>${Number(r.kelembapan).toFixed(0)}</td><td>${Math.round(r.co2_ppm)}</td>` +
         `<td>${r.kondisi}</td><td>${r.ai_kenyamanan}</td><td>${r.kenyamanan}</td><td>${r.anomali ? "Anomali" : r.aturan_pengaman ? "CO2" : "–"}</td><td>${Number(r.jarak_centroid).toFixed(2)}</td></tr>`).join("");
     }
 
     function exportCsv() {
       if (!log.length) { alert("Belum ada data untuk diunduh."); return; }
-      const cols = ["waktu", "suhu", "kelembapan", "co2_ppm", "gas_raw", "cluster", "kondisi", "ai_kenyamanan", "kenyamanan", "aturan_pengaman", "anomali", "jarak_centroid"];
+      const cols = ["waktu", "ruang", "suhu", "kelembapan", "co2_ppm", "gas_raw", "cluster", "kondisi", "ai_kenyamanan", "kenyamanan", "aturan_pengaman", "anomali", "jarak_centroid"];
       const csv = [cols.join(",")].concat(log.map(r => cols.map(c => r[c]).join(","))).join("\n");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
