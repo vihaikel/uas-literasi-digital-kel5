@@ -1,0 +1,6 @@
+waktu,ruang,suhu,kelembapan,co2_ppm,gas_raw,cluster,kondisi,ai_kenyamanan,kenyamanan,aturan_pengaman,anomali,jarak_centroid
+15.52.48,A,23.1,49.8,400,144,0,Sejuk,Nyaman,Nyaman,false,,0.82
+15.54.46,A,28,65.8,400,131,2,Hangat-lembap,Kurang nyaman,Kurang nyaman,false,,0.75
+15.56.28,A,28,65.8,1095,253,1,CO2 tinggi,Tidak nyaman,Tidak nyaman,false,,1.84
+15.59.14,A,64.9,88.1,2255,357,2,Hangat-lembap,Kurang nyaman,Tidak nyaman,true,,14.15
+16.03.26,A,16.1,48.6,668,223,0,Sejuk,Nyaman,Nyaman,false,,2.49
