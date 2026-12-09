@@ -61,9 +61,8 @@ Model *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tig
 - [x] Model K-Means berjalan di ESP32, dilengkapi aturan pengaman dan deteksi anomali
 - [x] Pengiriman data ke dashboard lewat MQTT
 - [x] Dashboard monitoring (status, grafik, rekap, ekspor CSV)
-- [ ] Pengujian skenario pada simulasi dan pencatatan hasil
-- [ ] Link simulasi yang dapat dibuka dan dijalankan penguji
-- [ ] Laporan PDF, HKI, dan video demonstrasi
+- [x] Pengujian skenario pada simulasi dan pencatatan hasil
+- [x] Link simulasi yang dapat dibuka dan dijalankan penguji
 
 ---
 
