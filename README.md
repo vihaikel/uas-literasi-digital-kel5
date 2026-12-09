@@ -430,14 +430,57 @@ Library Arduino: `PubSubClient`, `DHT sensor library`, `LiquidCrystal_I2C`.
 
 > Topik di `sketch.ino` dan kotak topik di dashboard harus **sama persis** (huruf besar-kecil dibedakan). Jika `ROOM_ID` diganti, ubah juga `MQTT_TOPIC`.
 
-### Menjalankan simulasi dan dashboard
+### Tutorial menjalankan dashboard
 
-1. Buka proyek di Cirkit Designer, pastikan `CALIBRATION_MODE = false` dan `ENABLE_NETWORK = true`, lalu jalankan simulasi.
-2. Buka `dashboard.html` di browser (membutuhkan internet untuk memuat library MQTT dan Chart.js).
-3. Pastikan kotak topik sama dengan topik di ESP32, lalu tekan **Hubungkan**.
-4. Atur suhu, kelembapan, dan gas di simulator. Status, grafik, dan tabel pembacaan terbaru di dashboard akan ikut berubah. Tombol **Unduh data (CSV)** menyimpan semua pesan sesi ini sebagai data uji.
+Dashboard adalah satu halaman web statis (`dashboard.html` dan `dashboard.css`). Tidak perlu instalasi, server, atau Python. Dashboard berlangganan (*subscribe*) ke topik MQTT di broker publik HiveMQ lewat WebSocket, lalu menampilkan pesan JSON yang dikirim ESP32.
 
-Di Serial Monitor, `mqtt=1` berarti terhubung ke broker dan `terkirim=` adalah jumlah pesan yang sudah dikirim.
+**Prasyarat**
+
+- Browser modern (Chrome, Edge, atau Firefox).
+- Koneksi internet. Dashboard memuat library MQTT dan Chart.js dari CDN, dan terhubung ke `wss://broker.hivemq.com:8884/mqtt`.
+- Kedua file dashboard (`dashboard.html` dan `dashboard.css`) berada di folder yang sama.
+
+**Langkah**
+
+1. **Jalankan simulasi** di Cirkit Designer. Pastikan `CALIBRATION_MODE = false` dan `ENABLE_NETWORK = true` di `sketch.ino`. Tunggu sampai Serial Monitor menampilkan `MQTT: terhubung`.
+2. **Buka `dashboard.html`** dengan klik dua kali (terbuka di browser) atau seret filenya ke jendela browser.
+3. **Cek kotak topik** di pojok kanan atas. Isinya harus sama persis dengan topik di ESP32, yaitu `kel5/ruangkuliah/A/data` untuk ruang A. Huruf besar-kecil dibedakan.
+4. **Tekan Hubungkan.** Titik status berubah menjadi hijau dan teks menjadi "Terhubung ke kel5/ruangkuliah/A/data". Tombol berganti menjadi Putuskan.
+5. **Tunggu pesan pertama** (maksimal sekitar 2 detik). Kartu status berwarna sesuai kenyamanan, dan angka suhu, kelembapan, serta CO2 muncul.
+6. **Ubah suhu, kelembapan, atau gas** di simulator. Perubahan akan terlihat di dashboard dalam hitungan detik.
+7. **Unduh data uji** dengan tombol **Unduh data (CSV)**. File `data_uji_dashboard.csv` berisi semua pesan sesi ini, termasuk kolom ruang.
+
+> Topik hanya dibaca saat tombol Hubungkan ditekan. Jika kotak topik diubah saat sedang terhubung, tekan **Putuskan** lalu **Hubungkan** lagi agar berlaku.
+
+**Cara membaca tampilan**
+
+| Bagian | Arti |
+|---|---|
+| Kartu status (hijau, kuning, merah) | Tingkat kenyamanan akhir: Nyaman, Kurang nyaman, atau Tidak nyaman |
+| Baris keterangan di bawah label | Alasan keputusan: dari K-Means, dinaikkan aturan CO2 ≥ 1000 ppm, atau Anomali |
+| Grafik | CO2 dan suhu pada 100 pembacaan terakhir, dengan garis putus-putus batas 1000 ppm |
+| Rekap sesi ini | Jumlah pesan per kategori, aturan pengaman aktif, anomali, dan total pesan (dihitung sejak halaman dibuka) |
+| Tabel Pembacaan terbaru | 12 pesan terakhir, lengkap dengan ruang, cluster, label AI, label akhir, dan jarak ke centroid |
+
+**Mencoba dashboard tanpa simulator**
+
+Jika simulasi belum jalan, dashboard tetap bisa dicoba dengan mengirim pesan contoh ke topik yang sama lewat klien MQTT berbasis web (misalnya HiveMQ WebSocket Client). Hubungkan klien ke `broker.hivemq.com` port 8884 (WebSocket), lalu publikasikan JSON berikut ke topik `kel5/ruangkuliah/A/data`:
+
+```json
+{"ruang":"A","ms":1000,"suhu":24.1,"kelembapan":52.0,"co2_ppm":480,"gas_raw":212,"cluster":0,"kondisi":"Sejuk","ai_kenyamanan":"Nyaman","kenyamanan":"Nyaman","aturan_pengaman":false,"anomali":false,"jarak_centroid":0.84}
+```
+
+**Pemecahan masalah**
+
+| Gejala | Kemungkinan penyebab | Perbaikan |
+|---|---|---|
+| Status "Gagal: ..." atau terus "Menyambung ulang..." | Tidak ada internet, atau jaringan memblokir WebSocket di port 8884 | Coba jaringan lain atau hotspot ponsel |
+| Terhubung, tetapi data tidak muncul | Topik di dashboard berbeda dengan topik di ESP32 | Samakan topik, lalu Putuskan dan Hubungkan lagi |
+| Terhubung, tetapi data tidak muncul (topik sudah sama) | ESP32 belum terhubung ke broker | Cek Serial Monitor: `wifi=1`, `mqtt=1`, dan `terkirim=` harus bertambah. Jika `mqtt=0`, masalahnya di koneksi ke broker |
+| Halaman kosong atau grafik tidak muncul | Library CDN gagal dimuat (offline atau diblokir) | Pastikan internet aktif, lalu muat ulang halaman |
+| Dashboard hanya menampilkan satu ruang | Dashboard hanya berlangganan satu topik | Ganti topik di ESP32 dan dashboard bersama-sama. Untuk beberapa ruang sekaligus, lihat rencana pengembangan |
+| Angka CO2 berbeda dari yang diatur di simulator | Tabel kalibrasi MQ-135 masih perkiraan | Lihat [Kalibrasi MQ-135](#kalibrasi-mq-135) dan [Keterbatasan](#keterbatasan) |
+| Rekap menjadi 0 setelah halaman dimuat ulang | Rekap dan grafik hanya disimpan di memori halaman | Unduh CSV sebelum menutup atau memuat ulang halaman |
 
 ### Kalibrasi MQ-135
 
