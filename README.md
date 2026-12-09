@@ -17,10 +17,14 @@ Model *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tig
 7. [Metodologi](#metodologi)
 8. [Hasil](#hasil)
 9. [Penggunaan Model](#penggunaan-model)
-10. [Spesifikasi Model (Model Card)](#spesifikasi-model-model-card)
-11. [Keterbatasan](#keterbatasan)
-12. [Rencana Pengembangan](#rencana-pengembangan)
-13. [Tim](#tim)
+10. [Integrasi IoT dan Dashboard](#integrasi-iot-dan-dashboard)
+11. [SDGs dan Indikator Keberhasilan](#sdgs-dan-indikator-keberhasilan)
+12. [Pengujian](#pengujian)
+13. [Spesifikasi Model (Model Card)](#spesifikasi-model-model-card)
+14. [Keterbatasan](#keterbatasan)
+15. [Rencana Pengembangan](#rencana-pengembangan)
+16. [Penggunaan AI Generatif](#penggunaan-ai-generatif)
+17. [Tim](#tim)
 
 ---
 
@@ -34,6 +38,10 @@ Model *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tig
 | **Output** | Kondisi (`Sejuk`, `Hangat-lembap`, `CO2 tinggi`) dan tingkat kenyamanan (`Nyaman`, `Kurang nyaman`, `Tidak nyaman`) |
 | **Model** | K-Means, k = 3, silhouette 0,372 |
 | **Artefak** | `models/kmeans_kenyamanan.joblib` (Python) dan `models/kmeans_kenyamanan.json` (perangkat IoT) |
+| **Perangkat IoT** | ESP32 + sensor DHT22 (suhu, kelembapan) dan MQ-135 (gas setara CO2), disimulasikan di Cirkit Designer. Model berjalan langsung di ESP32 (`sketch.ino`) |
+| **Output lokal** | LED RGB, buzzer, dan LCD I2C 16×2 |
+| **Dashboard** | `dashboard.html`: menerima data lewat MQTT dan menampilkan status, grafik, rekap, serta ekspor CSV |
+| **Tema dan SDGs** | Smart Education: SDG 4 dan SDG 9 (lihat [SDGs dan Indikator Keberhasilan](#sdgs-dan-indikator-keberhasilan)) |
 
 ---
 
@@ -49,7 +57,13 @@ Model *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tig
 - [x] Penamaan kondisi dan tingkat kenyamanan
 - [x] Analisis sebaran kondisi per ruang dan per jam
 - [x] Penyimpanan model dan artefak untuk integrasi IoT
-- [ ] Integrasi dengan simulasi perangkat IoT
+- [x] Integrasi dengan simulasi perangkat IoT (ESP32 + DHT22 + MQ-135, Cirkit Designer)
+- [x] Model K-Means berjalan di ESP32, dilengkapi aturan pengaman dan deteksi anomali
+- [x] Pengiriman data ke dashboard lewat MQTT
+- [x] Dashboard monitoring (status, grafik, rekap, ekspor CSV)
+- [ ] Pengujian skenario pada simulasi dan pencatatan hasil
+- [ ] Link simulasi yang dapat dibuka dan dijalankan penguji
+- [ ] Laporan PDF, HKI, dan video demonstrasi
 
 ---
 
@@ -106,6 +120,9 @@ uas-literasi-digital-kel5/
 ├── notebooks/
 │   ├── 01_data_preprocessing.ipynb           # Pembersihan, eksplorasi, penggabungan data
 │   └── 02_clustering.ipynb                   # Pelatihan, evaluasi, interpretasi, ekspor model
+├── sketch.ino                                # Program ESP32: sensor, K-Means, output lokal, MQTT
+├── dashboard.html                            # Dashboard monitoring (MQTT lewat WebSocket)
+├── dashboard.css                             # Gaya dashboard
 ├── requirements.txt
 └── README.md
 ```
@@ -357,6 +374,142 @@ with open('data/processed/lecture_halls_clean.csv', encoding='utf-8') as f:
 
 ---
 
+## Integrasi IoT dan Dashboard
+
+### Alur data
+
+```
+DHT22 + MQ-135 -> ESP32 -> K-Means (di perangkat) -> aturan pengaman + deteksi anomali
+                              |                                  |
+                              |                                  +-> LED RGB, buzzer, LCD
+                              +-> JSON via WiFi/MQTT -> dashboard.html
+```
+
+Jika WiFi atau MQTT tidak tersedia, klasifikasi dan output lokal tetap berjalan. Urusan jaringan dijalankan di task terpisah (core 0), sehingga koneksi yang lambat atau putus tidak menahan sensor, AI, LCD, LED, dan buzzer.
+
+### Komponen dan pin (ESP32 DevKitC)
+
+| Komponen | Pin | Fungsi |
+|---|---|---|
+| DHT22 | GPIO 32 | Suhu dan kelembapan |
+| MQ-135 (AOUT) | GPIO 34 (ADC1) | Gas, dikonversi menjadi perkiraan ppm setara CO2 |
+| LED RGB | GPIO 25 (R), 26 (G), 27 (B) | Hijau = Nyaman, kuning = Kurang nyaman, merah = Tidak nyaman atau anomali |
+| Buzzer | GPIO 14 | Bunyi singkat tiap 1,4 detik saat Tidak nyaman |
+| LCD I2C 16×2 (alamat 0x27) | SDA 21, SCL 22 | Menampilkan suhu, kelembapan, CO2, dan status |
+
+Library Arduino: `PubSubClient`, `DHT sensor library`, `LiquidCrystal_I2C`.
+
+### Interval kerja
+
+| Proses | Interval |
+|---|---|
+| Baca gas, prediksi, perbarui LCD dan LED | 0,5 detik |
+| Baca DHT22 (batas minimum sensor) | 2 detik |
+| Kirim data ke dashboard | 2 detik |
+| Log Serial | 0,5 detik |
+
+### Keputusan sistem
+
+1. **K-Means (penentu utama).** Prediksi cluster memakai parameter dari `models/kmeans_kenyamanan.json` yang disalin ke `sketch.ino` (blok `MODEL K-MEANS`). Blok ini **wajib diperbarui** jika model dilatih ulang.
+2. **Aturan pengaman.** Hanya bisa **menaikkan** level. Jika CO2 mencapai 1000 ppm, status dinaikkan menjadi Tidak nyaman, untuk kasus yang tidak terwakili data latih (misalnya CO2 tinggi bersamaan dengan suhu sangat panas).
+3. **Deteksi anomali.** Jika jarak ke centroid terdekat melebihi **3,87** (persentil 99,9 jarak pada data latih), pembacaan dianggap di luar pola yang dikenal model, misalnya suhu 4 °C atau 74 °C. Label K-Means tidak dipercaya di kondisi ini, status dinaikkan menjadi Tidak nyaman dan ditandai **Anomali** agar ruang atau sensor diperiksa.
+4. **Sensor gagal.** Jika DHT22 gagal dibaca 3 kali berturut-turut, LCD menampilkan "Sensor DHT error", LED merah menyala, dan buzzer dimatikan.
+
+### Format pesan MQTT
+
+```json
+{"ruang":"A","ms":123456,"suhu":24.1,"kelembapan":52.0,"co2_ppm":480,"gas_raw":212,
+ "cluster":0,"kondisi":"Sejuk","ai_kenyamanan":"Nyaman","kenyamanan":"Nyaman",
+ "aturan_pengaman":false,"anomali":false,"jarak_centroid":0.84}
+```
+
+| Bagian | Nilai |
+|---|---|
+| Broker | `broker.hivemq.com`, port 1883 (ESP32), `wss://broker.hivemq.com:8884/mqtt` (dashboard) |
+| Topik | `kel5/ruangkuliah/<ID ruang>/data`, contoh `kel5/ruangkuliah/A/data` |
+
+> Topik di `sketch.ino` dan kotak topik di dashboard harus **sama persis** (huruf besar-kecil dibedakan). Jika `ROOM_ID` diganti, ubah juga `MQTT_TOPIC`.
+
+### Menjalankan simulasi dan dashboard
+
+1. Buka proyek di Cirkit Designer, pastikan `CALIBRATION_MODE = false` dan `ENABLE_NETWORK = true`, lalu jalankan simulasi.
+2. Buka `dashboard.html` di browser (membutuhkan internet untuk memuat library MQTT dan Chart.js).
+3. Pastikan kotak topik sama dengan topik di ESP32, lalu tekan **Hubungkan**.
+4. Atur suhu, kelembapan, dan gas di simulator. Status, grafik, dan tabel pembacaan terbaru di dashboard akan ikut berubah. Tombol **Unduh data (CSV)** menyimpan semua pesan sesi ini sebagai data uji.
+
+Di Serial Monitor, `mqtt=1` berarti terhubung ke broker dan `terkirim=` adalah jumlah pesan yang sudah dikirim.
+
+### Kalibrasi MQ-135
+
+Nilai ADC (`gas_raw`) diubah menjadi ppm setara CO2 dengan interpolasi linear antar titik pada tabel `CAL_RAW` dan `CAL_PPM` di `sketch.ino`. Tabel ini masih **perkiraan**, sehingga CO2 yang tampil bisa berbeda dari nilai yang diatur di simulator (lihat [Keterbatasan](#keterbatasan)). Untuk mengisi ulang: ubah `CALIBRATION_MODE = true`, atur CO2 di simulator ke beberapa nilai, catat `gas_raw_rata` yang stabil dari Serial Monitor, lalu isi tabel (nilai raw harus naik monoton) dan kembalikan `CALIBRATION_MODE = false`.
+
+---
+
+## SDGs dan Indikator Keberhasilan
+
+**Tema:** Smart Education (pemantauan kenyamanan belajar di ruang kuliah).
+
+| SDG | Kaitan dengan proyek | Target yang relevan |
+|---|---|---|
+| **SDG 4** Pendidikan Berkualitas | Lingkungan belajar yang nyaman mendukung konsentrasi dan proses belajar. Sistem memberi tahu kapan udara ruang kuliah tidak nyaman | 4.a (fasilitas pendidikan yang nyaman dan efektif) |
+| **SDG 9** Industri, Inovasi, dan Infrastruktur | IoT dan AI dipakai untuk membuat fasilitas kampus lebih cerdas dengan komponen murah | 9.1 (infrastruktur yang andal dan berkelanjutan) |
+
+> Nomor target perlu diverifikasi ke dokumen resmi SDGs sebelum dikutip di laporan.
+
+**Dasar masalah dari data historis:** pada data latih, 33,1% pembacaan berada di kondisi Hangat-lembap (Kurang nyaman) dan 8,9% di kondisi CO2 tinggi (Tidak nyaman). Artinya sekitar 42% waktu ruang kuliah berada di luar kondisi Nyaman.
+
+### Indikator keberhasilan
+
+Karena model berupa clustering tanpa label benar, keberhasilan tidak diukur dengan akurasi, melainkan dengan tiga kelompok indikator berikut. Kolom hasil diisi dari pengujian.
+
+**A. Kualitas model**
+
+| Indikator | Target | Hasil |
+|---|---|---|
+| Silhouette score | ≥ 0,3 | 0,372 (tercapai) |
+| Prediksi ESP32 sama dengan prediksi Python untuk input yang sama | 100% pada seluruh input uji | (isi) |
+| Median cluster CO2 tinggi di atas batas 1000 ppm | Terpenuhi | 1033 ppm (tercapai) |
+
+Notebook 02 sudah memeriksa bahwa prediksi dari file JSON sama dengan model untuk seluruh 265.202 baris. Indikator kedua melengkapi pemeriksaan itu pada kode C++ di ESP32.
+
+**B. Kinerja sistem dan integrasi**
+
+| Indikator | Target | Hasil |
+|---|---|---|
+| Skenario uji yang lulus | Semua skenario pada tabel [Pengujian](#pengujian) | (isi) |
+| Pembaruan prediksi, LCD, dan LED | Tiap 0,5 detik | (isi) |
+| Data sampai ke dashboard | Tiap 2 detik, pesan diterima mendekati 100% dari yang terkirim | (isi) |
+| Pembacaan CO2 ≥ 1000 ppm | Selalu berstatus Tidak nyaman, LED merah, buzzer berbunyi | (isi) |
+| Output lokal saat jaringan mati | LCD, LED, dan buzzer tetap bekerja | (isi) |
+
+**C. Kontribusi terhadap SDGs**
+
+| Indikator | Keterangan |
+|---|---|
+| Setiap kondisi di luar Nyaman terdeteksi dan diberi peringatan | Dibuktikan lewat skenario uji dan dashboard (SDG 4) |
+| Sistem lengkap dari sensor sampai dashboard dengan komponen murah | Dibuktikan lewat simulasi (SDG 9) |
+| Penurunan persentase waktu Tidak nyaman setelah ventilasi ditambah berdasarkan peringatan sistem | **Rencana pengembangan**, belum dapat dibuktikan di simulasi |
+
+---
+
+## Pengujian
+
+Pengujian dilakukan pada simulasi Cirkit Designer. Isi kolom "Hasil aktual" dari pengamatan nyata, dan lampirkan CSV dari dashboard serta cuplikan Serial Monitor sebagai data uji.
+
+| No | Skenario | Input simulator | Hasil yang diharapkan | Hasil aktual |
+|---|---|---|---|---|
+| 1 | Ruang sejuk | CO2 sekitar 450 ppm, 23 °C, RH 50% | Sejuk, Nyaman, LED hijau | (isi) |
+| 2 | Hangat-lembap | 28 °C, RH 65%, CO2 rendah | Hangat-lembap, Kurang nyaman, LED kuning | (isi) |
+| 3 | CO2 tinggi | CO2 jauh di atas 1000 ppm | Tidak nyaman, LED merah, buzzer berbunyi | (isi) |
+| 4 | Anomali | Suhu ekstrem (4 °C atau 74 °C) | Status Anomali, LED merah | (isi) |
+| 5 | DHT22 gagal | Pembacaan sensor gagal 3 kali | LCD "Sensor DHT error", LED merah, tanpa bunyi | (isi) |
+| 6 | Jaringan mati | `ENABLE_NETWORK = false` atau broker tidak terjangkau | LCD, LED, dan buzzer tetap berjalan, dashboard tidak menerima data | (isi) |
+| 7 | Kesesuaian ESP32 dan Python | Kombinasi input yang sama dimasukkan ke kedua sisi | Cluster sama | (isi) |
+
+Catat juga `infer_us` (waktu inferensi) dan jumlah `terkirim` dari Serial Monitor. Waktu inferensi di simulator lebih lambat daripada ESP32 asli karena Cirkit membatasi CPU simulasi.
+
+---
+
 ## Spesifikasi Model (Model Card)
 
 | | |
@@ -389,24 +542,29 @@ with open('data/processed/lecture_halls_clean.csv', encoding='utf-8') as f:
 - **Tidak ada data jumlah orang**, sehingga hubungan CO2 tinggi dengan kepadatan ruangan masih berupa dugaan dari pola jam.
 - **PM2.5, PM1, dan VOC tidak dipakai**, padahal juga memengaruhi kualitas udara.
 - **Data gabungan semua hari.** Akhir pekan dan masa libur tidak dipisahkan dari hari kuliah.
-- **Ambang standar** (SNI 03-6572-2001, Permenkes 1077/2011) perlu diverifikasi ulang dengan dokumen aslinya sebelum dikutip.
+- **Ambang standar** (SNI 03-6572-2001 dan Permenkes) perlu diverifikasi ulang dengan dokumen aslinya sebelum dikutip. Nomor Permenkes yang tertulis di README (No. 2/2023) dan di komentar `sketch.ino` (No. 1077/2011) berbeda dan harus diseragamkan.
 - **Kalibrasi sensor.** Sensor di perangkat baru bisa memberi pembacaan yang sedikit berbeda dari sensor yang dipakai saat pengumpulan data.
+- **Kalibrasi MQ-135 di simulator masih perkiraan.** Tabel `CAL_RAW` belum cocok dengan simulator, sehingga CO2 yang tampil bisa berbeda dari nilai yang diatur (contoh: diatur 840 ppm, tampil 579 ppm). MQ-135 juga bukan sensor CO2 sejati, nilainya hanya setara CO2.
+- **Tidak ada akurasi klasifikasi.** Data tidak berlabel, sehingga kinerja diukur dengan silhouette dan skenario uji, bukan akurasi.
+- **Dashboard menampilkan satu ruang per topik.** Grafik, kartu status, dan rekap belum dipisah per ruang.
+- **Keamanan komunikasi.** Broker MQTT publik tanpa TLS dan autentikasi, dan WiFi virtual terbuka. Data yang dikirim bukan data pribadi, tetapi pesan masih bisa disadap atau dipalsukan.
+- **Simulasi, bukan perangkat fisik.** Hasil pengujian belum mencerminkan perilaku ESP32 dan sensor asli.
 
 ---
 
 ## Rencana Pengembangan
 
-- [ ] Integrasi model ke simulasi perangkat IoT (misalnya Wokwi atau skrip simulasi sensor)
+- [x] Integrasi model ke simulasi perangkat IoT (Cirkit Designer, ESP32 + DHT22 + MQ-135)
 - [ ] Uji coba di perangkat fisik (ESP32 + sensor CO2/suhu/kelembapan)
 - [ ] Menambah fitur PM2.5 dan VOC
 - [ ] Memisahkan analisis hari kuliah dan hari libur
 - [ ] Membandingkan dengan algoritma lain (Gaussian Mixture, DBSCAN)
+- [ ] Dashboard multi-ruang (topik wildcard dan tampilan terpisah per ruang)
+- [ ] Broker MQTT pribadi dengan TLS dan autentikasi
+- [ ] Kalibrasi MQ-135 dengan data nyata, atau memakai sensor CO2 sejati (misalnya SCD40)
+- [ ] Mengukur dampak peringatan terhadap persentase waktu Tidak nyaman setelah ventilasi ditambah
 
 ---
-
-## Tim
-
-**Kelompok 5**
 
 | Nama | NIM | Peran |
 |---|---|---|
