@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard Kenyamanan Udara Ruang Kuliah</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap"
+    rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+
+<body>
+  <main>
+    <div class="top">
+      <h1>Kenyamanan udara ruang kuliah</h1>
+      <div class="conn">
+        <input id="topic" value="kel5/ruangkuliah/A/data" aria-label="Topik MQTT">
+        <button id="btn">Hubungkan</button>
+        <span class="muted"><span class="dot" id="dot"></span><span id="connText">Belum terhubung</span></span>
+      </div>
+    </div>
+
+    <div class="status" id="status">
+      <span id="kondisi">Menunggu data dari ESP32</span>
+      <span class="big" id="label">–</span>
+      <span id="meta">Jalankan simulasi di Cirkit Designer, lalu tekan Hubungkan.</span>
+      <div class="readings">
+        <span>Suhu <b id="t">–</b> °C</span>
+        <span>Kelembapan <b id="h">–</b> %</span>
+        <span>CO2 <b id="c">–</b> ppm</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <section>
+        <h2>CO2 dan suhu (100 pembacaan terakhir)</h2>
+        <div class="chartbox"><canvas id="chart"></canvas></div>
+      </section>
+      <section>
+        <h2>Rekap sesi ini</h2>
+        <div class="count"><span>Nyaman</span><b id="nNyaman">0</b></div>
+        <div class="count"><span>Kurang nyaman</span><b id="nKurang">0</b></div>
+        <div class="count"><span>Tidak nyaman</span><b id="nTidak">0</b></div>
+        <div class="count"><span>Aturan pengaman aktif</span><b id="nOverride">0</b></div>
+        <div class="count"><span>Total pesan</span><b id="nTotal">0</b></div>
+        <p><button class="ghost" id="exportBtn">Unduh data (CSV)</button></p>
+        <p class="muted">CSV berisi semua pesan sesi ini, untuk lampiran data uji.</p>
+      </section>
+    </div>
+
+    <section style="margin-top:16px">
+      <h2>Pembacaan terbaru</h2>
+      <div class="wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu</th>
+              <th>Suhu</th>
+              <th>RH</th>
+              <th>CO2</th>
+              <th>Kondisi (AI)</th>
+              <th>Label AI</th>
+              <th>Label akhir</th>
+              <th>Pengaman</th>
+              <th>Jarak</th>
+            </tr>
+          </thead>
+          <tbody id="rows">
+            <tr>
+              <td colspan="9" class="muted">Belum ada data.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const BROKER = "wss://broker.hivemq.com:8884/mqtt";
+    const $ = id => document.getElementById(id);
+    const log = [];
+    const counts = { "Nyaman": 0, "Kurang nyaman": 0, "Tidak nyaman": 0 };
+    let client = null, nOverride = 0;
+
+    const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+    const chart = new Chart($("chart"), {
+      type: "line",
+      data: {
+        labels: [], datasets: [
+          { label: "CO2 (ppm)", data: [], borderColor: css("--accent"), yAxisID: "y", pointRadius: 0, tension: .2 },
+          { label: "Batas 1000 ppm", data: [], borderColor: css("--bad"), borderDash: [6, 4], yAxisID: "y", pointRadius: 0 },
+          { label: "Suhu (°C)", data: [], borderColor: css("--warn"), yAxisID: "y2", pointRadius: 0, tension: .2 }
+        ]
+      },
+      options: {
+        animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+        scales: { y: { title: { display: true, text: "ppm" } }, y2: { position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "°C" } } },
+        plugins: { legend: { labels: { color: css("--ink") } } }
+      }
+    });
+
+    function setConn(text, color) { $("connText").textContent = text; $("dot").style.background = color; }
+
+    function connect() {
+      if (client) { client.end(true); client = null; setConn("Terputus", css("--muted")); $("btn").textContent = "Hubungkan"; return; }
+      const topic = $("topic").value.trim();
+      setConn("Menghubungkan…", css("--warn"));
+      client = mqtt.connect(BROKER, { clientId: "kel5-dash-" + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000 });
+      client.on("connect", () => { client.subscribe(topic); setConn("Terhubung ke " + topic, css("--ok")); $("btn").textContent = "Putuskan"; });
+      client.on("reconnect", () => setConn("Menyambung ulang…", css("--warn")));
+      client.on("error", e => setConn("Gagal: " + e.message, css("--bad")));
+      client.on("message", (_, buf) => { try { handle(JSON.parse(buf.toString())); } catch (e) { console.warn("Pesan bukan JSON", e); } });
+    }
+
+    function handle(d) {
+      d.waktu = new Date().toLocaleTimeString("id-ID");
+      log.push(d);
+      if (d.kenyamanan in counts) counts[d.kenyamanan]++;
+      if (d.aturan_pengaman) nOverride++;
+
+      const cls = { "Nyaman": "ok", "Kurang nyaman": "warn", "Tidak nyaman": "bad" }[d.kenyamanan] || "";
+      $("status").className = "status " + cls;
+      $("label").textContent = d.kenyamanan;
+      $("kondisi").textContent = "Ruang " + d.ruang + ", kondisi " + d.kondisi + " (cluster " + d.cluster + ")";
+      $("meta").textContent = d.aturan_pengaman
+        ? "AI menilai " + d.ai_kenyamanan + ", dinaikkan oleh aturan CO2 ≥ 1000 ppm."
+        : "Ditentukan oleh model K-Means, jarak ke centroid " + Number(d.jarak_centroid).toFixed(2) + ".";
+      $("t").textContent = Number(d.suhu).toFixed(1);
+      $("h").textContent = Number(d.kelembapan).toFixed(0);
+      $("c").textContent = Math.round(d.co2_ppm);
+
+      $("nNyaman").textContent = counts["Nyaman"];
+      $("nKurang").textContent = counts["Kurang nyaman"];
+      $("nTidak").textContent = counts["Tidak nyaman"];
+      $("nOverride").textContent = nOverride;
+      $("nTotal").textContent = log.length;
+
+      const ds = chart.data.datasets;
+      chart.data.labels.push(d.waktu); ds[0].data.push(d.co2_ppm); ds[1].data.push(1000); ds[2].data.push(d.suhu);
+      if (chart.data.labels.length > 100) { chart.data.labels.shift(); ds.forEach(s => s.data.shift()); }
+      chart.update();
+
+      $("rows").innerHTML = log.slice(-12).reverse().map(r =>
+        `<tr><td>${r.waktu}</td><td>${Number(r.suhu).toFixed(1)}</td><td>${Number(r.kelembapan).toFixed(0)}</td><td>${Math.round(r.co2_ppm)}</td>` +
+        `<td>${r.kondisi}</td><td>${r.ai_kenyamanan}</td><td>${r.kenyamanan}</td><td>${r.aturan_pengaman ? "Ya" : "–"}</td><td>${Number(r.jarak_centroid).toFixed(2)}</td></tr>`).join("");
+    }
+
+    function exportCsv() {
+      if (!log.length) { alert("Belum ada data untuk diunduh."); return; }
+      const cols = ["waktu", "ruang", "suhu", "kelembapan", "co2_ppm", "gas_raw", "cluster", "kondisi", "ai_kenyamanan", "kenyamanan", "aturan_pengaman", "jarak_centroid"];
+      const csv = [cols.join(",")].concat(log.map(r => cols.map(c => r[c]).join(","))).join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      a.download = "data_uji_dashboard.csv";
+      a.click();
+    }
+
+    $("btn").onclick = connect;
+    $("exportBtn").onclick = exportCsv;
+  </script>
+</body>
+
+</html>
