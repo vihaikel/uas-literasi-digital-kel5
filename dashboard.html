@@ -46,6 +46,7 @@
         <div class="count"><span>Kurang nyaman</span><b id="nKurang">0</b></div>
         <div class="count"><span>Tidak nyaman</span><b id="nTidak">0</b></div>
         <div class="count"><span>Aturan pengaman aktif</span><b id="nOverride">0</b></div>
+        <div class="count"><span>Anomali terdeteksi</span><b id="nAnom">0</b></div>
         <div class="count"><span>Total pesan</span><b id="nTotal">0</b></div>
         <p><button class="ghost" id="exportBtn">Unduh data (CSV)</button></p>
         <p class="muted">CSV berisi semua pesan sesi ini, untuk lampiran data uji.</p>
@@ -84,7 +85,7 @@
     const $ = id => document.getElementById(id);
     const log = [];
     const counts = { "Nyaman": 0, "Kurang nyaman": 0, "Tidak nyaman": 0 };
-    let client = null, nOverride = 0;
+    let client = null, nOverride = 0, nAnom = 0;
 
     const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
     const chart = new Chart($("chart"), {
@@ -120,15 +121,18 @@
       d.waktu = new Date().toLocaleTimeString("id-ID");
       log.push(d);
       if (d.kenyamanan in counts) counts[d.kenyamanan]++;
-      if (d.aturan_pengaman) nOverride++;
+      if (d.aturan_pengaman && !d.anomali) nOverride++;
+      if (d.anomali) nAnom++;
 
       const cls = { "Nyaman": "ok", "Kurang nyaman": "warn", "Tidak nyaman": "bad" }[d.kenyamanan] || "";
       $("status").className = "status " + cls;
       $("label").textContent = d.kenyamanan;
       $("kondisi").textContent = "Ruang " + d.ruang + ", kondisi " + d.kondisi + " (cluster " + d.cluster + ")";
-      $("meta").textContent = d.aturan_pengaman
-        ? "AI menilai " + d.ai_kenyamanan + ", dinaikkan oleh aturan CO2 ≥ 1000 ppm."
-        : "Ditentukan oleh model K-Means, jarak ke centroid " + Number(d.jarak_centroid).toFixed(2) + ".";
+      $("meta").textContent = d.anomali
+        ? "Anomali: kondisi jauh dari pola data latih (jarak " + Number(d.jarak_centroid).toFixed(2) + " > 3,87). Periksa ruang atau sensor."
+        : d.aturan_pengaman
+          ? "AI menilai " + d.ai_kenyamanan + ", dinaikkan oleh aturan CO2 ≥ 1000 ppm."
+          : "Ditentukan oleh model K-Means, jarak ke centroid " + Number(d.jarak_centroid).toFixed(2) + ".";
       $("t").textContent = Number(d.suhu).toFixed(1);
       $("h").textContent = Number(d.kelembapan).toFixed(0);
       $("c").textContent = Math.round(d.co2_ppm);
@@ -137,6 +141,7 @@
       $("nKurang").textContent = counts["Kurang nyaman"];
       $("nTidak").textContent = counts["Tidak nyaman"];
       $("nOverride").textContent = nOverride;
+      $("nAnom").textContent = nAnom;
       $("nTotal").textContent = log.length;
 
       const ds = chart.data.datasets;
@@ -146,12 +151,12 @@
 
       $("rows").innerHTML = log.slice(-12).reverse().map(r =>
         `<tr><td>${r.waktu}</td><td>${Number(r.suhu).toFixed(1)}</td><td>${Number(r.kelembapan).toFixed(0)}</td><td>${Math.round(r.co2_ppm)}</td>` +
-        `<td>${r.kondisi}</td><td>${r.ai_kenyamanan}</td><td>${r.kenyamanan}</td><td>${r.aturan_pengaman ? "Ya" : "–"}</td><td>${Number(r.jarak_centroid).toFixed(2)}</td></tr>`).join("");
+        `<td>${r.kondisi}</td><td>${r.ai_kenyamanan}</td><td>${r.kenyamanan}</td><td>${r.anomali ? "Anomali" : r.aturan_pengaman ? "CO2" : "–"}</td><td>${Number(r.jarak_centroid).toFixed(2)}</td></tr>`).join("");
     }
 
     function exportCsv() {
       if (!log.length) { alert("Belum ada data untuk diunduh."); return; }
-      const cols = ["waktu", "ruang", "suhu", "kelembapan", "co2_ppm", "gas_raw", "cluster", "kondisi", "ai_kenyamanan", "kenyamanan", "aturan_pengaman", "jarak_centroid"];
+      const cols = ["waktu", "suhu", "kelembapan", "co2_ppm", "gas_raw", "cluster", "kondisi", "ai_kenyamanan", "kenyamanan", "aturan_pengaman", "anomali", "jarak_centroid"];
       const csv = [cols.join(",")].concat(log.map(r => cols.map(c => r[c]).join(","))).join("\n");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));

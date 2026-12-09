@@ -34,16 +34,20 @@ const char* MQTT_HOST = "broker.hivemq.com";
 constexpr uint16_t MQTT_PORT = 1883;
 const char* MQTT_TOPIC = "kel5/ruangkuliah/A/data";
 const char* ROOM_ID = "A";
-constexpr uint32_t MQTT_RETRY_MS = 10000;
+constexpr uint32_t MQTT_RETRY_MS = 2000;
 
 // ---------------- Waktu dan sampling ----------------
 // Sensor gas dibaca cepat agar LCD/LED segera bereaksi; DHT22 tidak boleh dibaca
 // lebih cepat dari 2 s, jadi nilainya disimpan dan dipakai ulang di antaranya.
 constexpr uint32_t UPDATE_INTERVAL_MS = 500;   // gas + prediksi + LCD/LED
 constexpr uint32_t DHT_INTERVAL_MS = 2000;     // batas DHT22
-constexpr uint32_t REPORT_INTERVAL_MS = 2000;  // Serial + MQTT
+constexpr uint32_t SERIAL_INTERVAL_MS = 500;   // log Serial
+constexpr uint32_t PUBLISH_INTERVAL_MS = 2000; // kirim MQTT ke dashboard
 // false = matikan WiFi/MQTT (uji apakah jaringan memperlambat simulasi)
 constexpr bool ENABLE_NETWORK = true;
+// true = mode kalibrasi MQ-135: hanya mencetak gas_raw (rata-rata, min, maks)
+// tiap 1 s untuk mengisi tabel CAL_RAW. Kembalikan ke false setelah selesai.
+constexpr bool CALIBRATION_MODE = false;
 constexpr uint32_t BUZZER_ON_MS = 80;
 constexpr uint32_t BUZZER_PERIOD_MS = 1400;
 constexpr uint8_t GAS_SAMPLE_COUNT = 8;
@@ -54,6 +58,13 @@ constexpr uint8_t DHT_FAIL_LIMIT = 3;
 // untuk kasus yang tidak terwakili data latih (mis. CO2 tinggi + sangat panas).
 // Acuan: Permenkes No. 1077/2011, CO2 < 1000 ppm. Verifikasi dengan dokumen asli.
 constexpr float SAFETY_CO2_PPM = 1000.0f;
+
+// Deteksi anomali: jika jarak ke centroid terdekat melebihi persentil 99,9
+// jarak pada data latih (3,87), kondisi dianggap di luar pola yang dikenal
+// model (mis. suhu 4 °C atau 74 °C). Label K-Means tidak bisa dipercaya di
+// sini, jadi status dinaikkan ke Tidak nyaman dan ditandai "Anomali" agar
+// ruang/sensor diperiksa.
+constexpr float ANOMALY_DIST = 3.87f;
 
 // Tingkat kenyamanan: 0 = Nyaman, 1 = Kurang nyaman, 2 = Tidak nyaman
 enum Level : uint8_t { NYAMAN = 0, KURANG = 1, TIDAK = 2 };
@@ -122,11 +133,17 @@ PubSubClient mqtt(wifiClient);
 
 uint32_t lastUpdateMs = 0;
 uint32_t lastDhtMs = 0;
-uint32_t lastReportMs = 0;
+uint32_t lastSerialMs = 0;
+uint32_t lastPublishMs = 0;
 float lastTemp = NAN, lastHum = NAN;
 bool dhtValid = false;
 uint32_t lastBuzzerToggleMs = 0;
-uint32_t lastMqttAttemptMs = 0;
+// Data bersama antara loop() (core 1) dan networkTask (core 0)
+portMUX_TYPE netMux = portMUX_INITIALIZER_UNLOCKED;
+char pendingPayload[256];
+volatile bool payloadReady = false;
+volatile bool mqttUp = false;
+volatile uint32_t pubCount = 0;
 bool buzzerOn = false;
 bool alarmActive = false;
 uint8_t dhtFailCount = 0;
@@ -138,7 +155,8 @@ const char* levelName(uint8_t level) {
 }
 
 // Maks 9 karakter agar baris LCD "C:5000 TdkNyaman" muat 16 kolom.
-const char* lcdLevelName(uint8_t level) {
+const char* lcdLevelName(uint8_t level, bool anomali) {
+  if (anomali) return "Anomali";
   if (level == NYAMAN) return "Nyaman";
   if (level == KURANG) return "Kurang";
   return "TdkNyaman";
@@ -171,36 +189,66 @@ void lcdLine(uint8_t row, const char* text) {
   lcd.print(buf);
 }
 
-// Koneksi MQTT tanpa memblokir loop terlalu lama: dicoba tiap MQTT_RETRY_MS.
-void maintainNetwork(uint32_t now) {
-  if (WiFi.status() != WL_CONNECTED) return;  // WiFi menyambung sendiri di latar
-  if (mqtt.connected()) {
-    mqtt.loop();
-    return;
-  }
-  if (now - lastMqttAttemptMs < MQTT_RETRY_MS) return;
-  lastMqttAttemptMs = now;
-  char clientId[32];
-  snprintf(clientId, sizeof(clientId), "kel5-esp32-%04X", (unsigned)(esp_random() & 0xFFFF));
-  if (mqtt.connect(clientId)) {
-    Serial.println("MQTT: terhubung");
-  } else {
-    Serial.print("MQTT: gagal, state="); Serial.println(mqtt.state());
+// Semua urusan jaringan berjalan di task terpisah (core 0), sehingga koneksi
+// MQTT yang lambat atau putus TIDAK menahan sensor, AI, LCD, LED, dan buzzer.
+void networkTask(void*) {
+  uint32_t lastAttempt = 0;
+  bool firstAttempt = true;
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      mqttUp = false;
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    if (!mqtt.connected()) {
+      if (mqttUp) {  // baru saja putus: catat penyebabnya
+        Serial.print("MQTT: putus, state="); Serial.println(mqtt.state());
+      }
+      mqttUp = false;
+      const uint32_t now = millis();
+      if (firstAttempt || now - lastAttempt >= MQTT_RETRY_MS) {
+        firstAttempt = false;
+        lastAttempt = now;
+        char clientId[32];
+        snprintf(clientId, sizeof(clientId), "kel5-esp32-%04X", (unsigned)(esp_random() & 0xFFFF));
+        if (mqtt.connect(clientId)) {
+          Serial.println("MQTT: terhubung");
+        } else {
+          Serial.print("MQTT: gagal, state="); Serial.println(mqtt.state());
+        }
+      }
+    } else {
+      mqttUp = true;
+      mqtt.loop();
+      if (payloadReady) {
+        char buf[sizeof(pendingPayload)];
+        portENTER_CRITICAL(&netMux);
+        memcpy(buf, pendingPayload, sizeof(buf));
+        payloadReady = false;
+        portEXIT_CRITICAL(&netMux);
+        if (mqtt.publish(MQTT_TOPIC, buf)) pubCount++;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
 
-bool publishData(float t, float h, float ppm, uint16_t raw, int cluster,
-                 uint8_t aiLevel, uint8_t finalLevel, bool override, float jarak) {
-  if (!mqtt.connected()) return false;
-  char payload[256];
+// Dipanggil dari loop(): hanya menyiapkan JSON, pengiriman dilakukan networkTask.
+void queuePayload(float t, float h, float ppm, uint16_t raw, int cluster,
+                  uint8_t aiLevel, uint8_t finalLevel, bool override, bool anomali, float jarak) {
+  char payload[sizeof(pendingPayload)];
   snprintf(payload, sizeof(payload),
            "{\"ruang\":\"%s\",\"ms\":%lu,\"suhu\":%.1f,\"kelembapan\":%.1f,"
            "\"co2_ppm\":%.0f,\"gas_raw\":%u,\"cluster\":%d,\"kondisi\":\"%s\","
            "\"ai_kenyamanan\":\"%s\",\"kenyamanan\":\"%s\",\"aturan_pengaman\":%s,"
-           "\"jarak_centroid\":%.2f}",
+           "\"anomali\":%s,\"jarak_centroid\":%.2f}",
            ROOM_ID, (unsigned long)millis(), t, h, ppm, raw, cluster, KM_KONDISI[cluster],
-           levelName(aiLevel), levelName(finalLevel), override ? "true" : "false", jarak);
-  return mqtt.publish(MQTT_TOPIC, payload);
+           levelName(aiLevel), levelName(finalLevel), override ? "true" : "false",
+           anomali ? "true" : "false", jarak);
+  portENTER_CRITICAL(&netMux);
+  memcpy(pendingPayload, payload, sizeof(payload));
+  payloadReady = true;
+  portEXIT_CRITICAL(&netMux);
 }
 
 void setup() {
@@ -228,16 +276,48 @@ void setup() {
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setSocketTimeout(1);          // batasi waktu blokir saat broker tak terjangkau
   mqtt.setBufferSize(512);
+  mqtt.setKeepAlive(30);
+  if (ENABLE_NETWORK) {
+    xTaskCreatePinnedToCore(networkTask, "net", 8192, nullptr, 1, nullptr, 0);
+  }
 
   const uint32_t t0 = millis();
   lastDhtMs = t0 - DHT_INTERVAL_MS;  // langsung baca saat start
   lastUpdateMs = t0 - UPDATE_INTERVAL_MS;
-  lastReportMs = t0;
+  lastSerialMs = t0 - SERIAL_INTERVAL_MS;
+  lastPublishMs = t0;
+}
+
+void runCalibration(uint32_t now) {
+  static uint32_t lastCalMs = 0;
+  if (now - lastCalMs < 1000) return;
+  lastCalMs = now;
+  uint32_t sum = 0;
+  uint16_t mn = 4095, mx = 0;
+  for (uint8_t i = 0; i < 64; ++i) {
+    const uint16_t v = analogRead(GAS_PIN);
+    sum += v;
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+    delay(2);
+  }
+  const float avg = sum / 64.0f;
+  Serial.print("KALIBRASI gas_raw_rata="); Serial.print(avg, 1);
+  Serial.print(" min="); Serial.print(mn);
+  Serial.print(" maks="); Serial.print(mx);
+  Serial.print(" ppm_tabel_sekarang="); Serial.println(estimatePpm(avg), 0);
+  char line[17];
+  snprintf(line, sizeof(line), "KAL raw:%.0f", avg);
+  lcdLine(0, line);
+  lcdLine(1, "Catat tiap ppm");
 }
 
 void loop() {
   const uint32_t now = millis();
-  if (ENABLE_NETWORK) maintainNetwork(now);
+  if (CALIBRATION_MODE) {
+    runCalibration(now);
+    return;
+  }
 
   // A) DHT22 tiap 2 s
   if (now - lastDhtMs >= DHT_INTERVAL_MS) {
@@ -279,8 +359,10 @@ void loop() {
     const uint8_t aiLevel = KM_LEVEL[cluster];
 
     // 2) Aturan pengaman: hanya menaikkan level
+    //    dan deteksi anomali (jarak ke centroid terlalu jauh)
+    const bool anomali = (jarak > ANOMALY_DIST);
     uint8_t finalLevel = aiLevel;
-    if (co2Ppm >= SAFETY_CO2_PPM && finalLevel < TIDAK) finalLevel = TIDAK;
+    if ((co2Ppm >= SAFETY_CO2_PPM || anomali) && finalLevel < TIDAK) finalLevel = TIDAK;
     const bool override = (finalLevel != aiLevel);
 
     // 3) Output lokal
@@ -291,18 +373,22 @@ void loop() {
     char line[24];
     snprintf(line, sizeof(line), "T:%.1f H:%d%%", temperature, (int)humidity);
     lcdLine(0, line);
-    snprintf(line, sizeof(line), "C:%d %s", (int)(co2Ppm + 0.5f), lcdLevelName(finalLevel));
+    snprintf(line, sizeof(line), "C:%d %s", (int)(co2Ppm + 0.5f), lcdLevelName(finalLevel, anomali));
     lcdLine(1, line);
 
     alarmActive = (finalLevel == TIDAK);
     if (!alarmActive) stopBuzzer();
 
-    // 4) Serial + MQTT tiap 2 s (tidak tiap update, agar tidak membanjiri)
-    if (now - lastReportMs >= REPORT_INTERVAL_MS) {
-      lastReportMs = now;
-      const bool sent = ENABLE_NETWORK &&
-          publishData(temperature, humidity, co2Ppm, gasRaw, cluster,
-                      aiLevel, finalLevel, override, jarak);
+    // 4) Kirim ke dashboard tiap 2 s (antre; dikirim oleh networkTask)
+    if (ENABLE_NETWORK && now - lastPublishMs >= PUBLISH_INTERVAL_MS) {
+      lastPublishMs = now;
+      queuePayload(temperature, humidity, co2Ppm, gasRaw, cluster,
+                   aiLevel, finalLevel, override, anomali, jarak);
+    }
+
+    // 5) Log Serial tiap 0,5 s
+    if (now - lastSerialMs >= SERIAL_INTERVAL_MS) {
+      lastSerialMs = now;
       Serial.print("suhu="); Serial.print(temperature, 1);
       Serial.print(" rh="); Serial.print(humidity, 1);
       Serial.print(" gas_raw="); Serial.print(gasRaw);
@@ -312,12 +398,13 @@ void loop() {
       Serial.print(" ai="); Serial.print(levelName(aiLevel));
       Serial.print(" final="); Serial.print(levelName(finalLevel));
       Serial.print(" override="); Serial.print(override ? 1 : 0);
+      Serial.print(" anomali="); Serial.print(anomali ? 1 : 0);
       Serial.print(" jarak="); Serial.print(jarak, 2);
       Serial.print(" infer_us="); Serial.print(inferUs);
       Serial.print(" ms="); Serial.print(now);
       Serial.print(" wifi="); Serial.print(WiFi.status() == WL_CONNECTED ? 1 : 0);
-      Serial.print(" mqtt="); Serial.print(mqtt.connected() ? 1 : 0);
-      Serial.print(" pub="); Serial.println(sent ? 1 : 0);
+      Serial.print(" mqtt="); Serial.print(mqttUp ? 1 : 0);
+      Serial.print(" terkirim="); Serial.println(pubCount);
     }
   }
 
