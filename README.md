@@ -565,7 +565,3 @@ Catat juga `infer_us` (waktu inferensi) dan jumlah `terkirim` dari Serial Monito
 - [ ] Mengukur dampak peringatan terhadap persentase waktu Tidak nyaman setelah ventilasi ditambah
 
 ---
-
-| Nama | NIM | Peran |
-|---|---|---|
-| _(isi)_ | _(isi)_ | _(isi)_ |
