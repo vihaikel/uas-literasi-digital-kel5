@@ -1,6 +1,6 @@
-# Klasterisasi Kondisi dan Kenyamanan Udara Ruang Kuliah
+# Sistem Monitoring Kenyamanan Ruang Kuliah Berbasis Simulasi IoT, K-Means, dan Dashboard
 
-Model *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tiga ruang kuliah berdasarkan **CO2, kelembapan, dan suhu**, lalu menerjemahkan hasil klasterisasi menjadi **tingkat kenyamanan ruangan**. Model disimpan dalam format yang bisa dipakai di Python maupun di perangkat IoT (ESP32, Arduino, Raspberry Pi).
+Sistem yang mengintegrasikan simulasi perangkat IoT (ESP32), model AI, dan dashboard web untuk memantau kenyamanan udara ruang kuliah. Modelnya adalah *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tiga ruang kuliah berdasarkan **CO2, kelembapan, dan suhu**, lalu menerjemahkan hasil klasterisasi menjadi **tingkat kenyamanan ruangan**. Model disimpan dalam format yang bisa dipakai di Python maupun di perangkat IoT (ESP32, Arduino, Raspberry Pi).
 
 > Proyek UAS Literasi Digital, Kelompok 5.
 
@@ -40,7 +40,7 @@ Model *unsupervised learning* (K-Means) yang mengelompokkan kondisi udara di tig
 | **Artefak** | `models/kmeans_kenyamanan.joblib` (Python) dan `models/kmeans_kenyamanan.json` (perangkat IoT) |
 | **Perangkat IoT** | ESP32 + sensor DHT22 (suhu, kelembapan) dan MQ-135 (gas setara CO2), disimulasikan di Cirkit Designer. Model berjalan langsung di ESP32 (`sketch.ino`) |
 | **Output lokal** | LED RGB, buzzer, dan LCD I2C 16×2 |
-| **Dashboard** | `dashboard.html`: menerima data lewat MQTT dan menampilkan status, grafik, rekap, serta ekspor CSV |
+| **Dashboard** | `dashboard.html`: menerima data lewat MQTT dan menampilkan status, grafik, rekap, serta ekspor CSV (lihat [tampilan dashboard](#tampilan-dashboard)) |
 | **Tema dan SDGs** | Smart Education: SDG 4 dan SDG 9 (lihat [SDGs dan Indikator Keberhasilan](#sdgs-dan-indikator-keberhasilan)) |
 
 ---
@@ -113,6 +113,9 @@ uas-literasi-digital-kel5/
 │   └── processed/                            # Dihasilkan oleh notebook
 │       ├── lecture_halls_clean.csv           # Output 01: data bersih gabungan 3 ruang
 │       └── lecture_halls_clustered.csv       # Output 02: data + cluster + kondisi + kenyamanan
+├── hasil/                                    # Hasil pengujian dashboard
+│   ├── data_uji_dashboard (1).csv            # Data uji yang diunduh dari dashboard
+│   └── dashboard.png                         # Tangkapan layar dashboard
 ├── models/                                   # Dihasilkan oleh notebook 02
 │   ├── kmeans_kenyamanan.joblib              # Scaler + model + label (Python)
 │   └── kmeans_kenyamanan.json                # Parameter model (perangkat IoT)
@@ -428,6 +431,12 @@ Library Arduino: `PubSubClient`, `DHT sensor library`, `LiquidCrystal_I2C`.
 | Topik | `kel5/ruangkuliah/<ID ruang>/data`, contoh `kel5/ruangkuliah/A/data` |
 
 > Topik di `sketch.ino` dan kotak topik di dashboard harus **sama persis** (huruf besar-kecil dibedakan). Jika `ROOM_ID` diganti, ubah juga `MQTT_TOPIC`.
+
+### Tampilan dashboard
+
+![Tampilan dashboard monitoring kenyamanan ruang kuliah](hasil/dashboard.png)
+
+*Tangkapan layar `dashboard.html` yang memutar ulang lima pembacaan dari `hasil/data_uji_dashboard (1).csv` (data uji dari simulasi Cirkit Designer). Kartu status berwarna sesuai pembacaan terakhir.*
 
 ### Tutorial menjalankan dashboard
 
